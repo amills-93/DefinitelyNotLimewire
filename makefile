@@ -1,6 +1,7 @@
 # makefile for DefinitelyNotLimewire 
 #
 # make -f makefile --> builds the tracker and the three peers
+# make demo --> builds, then runs the final-demo starter script
 # make clean --> deletes everything the build created
 
 # Which compiler to use and its settings
@@ -35,10 +36,11 @@ peers: $(PEER_SRC) $(HEADERS)
 	for p in $(PEERS); do mkdir -p $$p/shared; cp peer $$p/peer; done
 	rm -f peer
 
-# Delete the compiled programs (so none get submitted)
+# Delete the compiled programs and demo output (so none get submitted)
 clean:
 	rm -f tracker peer
 	for p in $(PEERS); do rm -f $$p/peer; done
+	rm -rf demo
 
 # These rule names are not real files
-.PHONY: all peers clean
+.PHONY: all peers demo clean

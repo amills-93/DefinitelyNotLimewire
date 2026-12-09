@@ -37,7 +37,7 @@
 namespace {
  
 // How many connections the kernel may queue before accept() takes them
-const int listenBacklog = 16;
+const int listenBacklog = 128;
  
 // Longest request line we accept; a bigger one is answered with an
 // error instead of growing our memory forever
@@ -53,6 +53,9 @@ const long long defaultUpdateIntervalSeconds = 900;
 // Shared folder where .track files are stored (loaded from sconfig at startup)
 std::string sharedFolder;
  
+// A peer is dead after this many update intervals without an update
+const long long deadPeerIntervals = 2;
+
 // Maximum age (in seconds) before a peer entry is considered dead
 long long updateIntervalSeconds = defaultUpdateIntervalSeconds;
  
@@ -475,7 +478,10 @@ std::string handleUpdateTracker(const std::vector<std::string>& args) {
         return "<updatetracker " + filename + " fail>\n";
     }
  
-    tracker.pruneDead(updateIntervalSeconds);
+    // A peer is dead when a whole update interval has passed without news.
+    // Peers send their update *about* once per interval, so judging at exactly
+    // 1x would drop healthy peers whose message is a moment late. Allow 2x.
+    tracker.pruneDead(updateIntervalSeconds * deadPeerIntervals);
     tracker.upsertPeer(peerIp, peerPort, startByte, endByte);
  
     if (!tracker.save(trackPath)) {
@@ -555,6 +561,20 @@ void serveConnection(int clientSocket, const std::string& peerAddress) {
     }
  
     std::string reply = dispatch(request);
+
+    // Show what happened. Successful updatetracker messages are very frequent
+    // (one per finished segment of every download), so only failures of those
+    // are shown to keep the screen readable.
+    {
+        std::string shown = request;
+        while (!shown.empty() && std::isspace(static_cast<unsigned char>(shown.back()))) shown.pop_back();
+        std::string status = reply.substr(0, reply.find('\n'));
+        bool quietUpdate = shown.compare(0, 14, "<updatetracker") == 0 && status.find(" succ>") != std::string::npos;
+        if (!quietUpdate) {
+            if (shown.size() > 100) shown = shown.substr(0, 100) + "...";
+            std::cout << "Tracker: " << peerAddress << "  " << shown << "  ->  " << status << std::endl;
+        }
+    }
  
     if (!sendAll(clientSocket, reply)) {
         std::cerr << "Tracker: " << peerAddress << " left before the reply arrived\n";
@@ -607,7 +627,6 @@ int main() {
         std::string peer = printed != nullptr
                                ? std::string(peerIp) + ":" + std::to_string(ntohs(peerAddress.sin_port))
                                : "unknown address";
-        std::cout << "Tracker: connection from " << peer << "\n";
  
         // hand the connection to its worker right away
         try {
