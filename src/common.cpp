@@ -6,6 +6,7 @@
 #include <arpa/inet.h>
 #include <fcntl.h>
 #include <netinet/in.h>
+#include <netinet/tcp.h>
 #include <sys/select.h>
 #include <sys/socket.h>
 #include <sys/time.h>
@@ -289,6 +290,9 @@ int connectTo(const std::string& ip, int port, int timeoutSeconds) {
     }
     fcntl(fd, F_SETFL, flags);  // back to blocking
     setTimeouts(fd, 15);
+    // Send small messages at once (no Nagle delay): chunk requests are tiny
+    int one = 1;
+    setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof(one));
     return fd;
 }
  
