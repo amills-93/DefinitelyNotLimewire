@@ -36,6 +36,9 @@ peers: $(PEER_SRC) $(HEADERS)
 	for p in $(PEERS); do mkdir -p $$p/shared; cp peer $$p/peer; done
 	rm -f peer
 
+demo: all
+	./demo.sh
+
 # Delete the compiled programs and demo output (so none get submitted)
 clean:
 	rm -f tracker peer
