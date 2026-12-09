@@ -10,4 +10,4 @@ torrents/*.track
 
 # Editor / OS clutter
 .vscode/
-.DS_Store
+.DS_Store/demo/
