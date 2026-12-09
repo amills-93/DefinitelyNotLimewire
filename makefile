@@ -36,10 +36,6 @@ peers: $(PEER_SRC) $(HEADERS)
 	for p in $(PEERS); do mkdir -p $$p/shared; cp peer $$p/peer; done
 	rm -f peer
 
-# Build everything and run the final-demo starter script
-demo: all
-	./run_demo.sh
-
 # Delete the compiled programs and demo output (so none get submitted)
 clean:
 	rm -f tracker peer
