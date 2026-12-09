@@ -25,6 +25,7 @@
 #include <memory>
 #include <mutex>
 #include <set>
+#include <system_error>
 #include <thread>
  
 #include "common.h"
@@ -158,9 +159,16 @@ static void saveState(const Download& dl)
         for (char d : dl.done) 
             out << (d ? '1' : '0');
         out << "\n";
+        if (!out.flush())
+        {
+            say("ERROR: cannot write " + tmp);
+            return;
+        }
     }
     std::error_code ec;
     fs::rename(tmp, dl.statePath, ec);
+    if (ec)
+        say("ERROR: cannot save " + dl.statePath + ": " + ec.message());
 }
 
 /* Reads the progress file written by saveState(). Returns false if it's
@@ -276,7 +284,8 @@ static void servePeer(int fd, std::string from)
 {
     setTimeouts(fd, 15);
     int one = 1;
-    setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof(one));
+    if (setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof(one)) != 0)
+        say("WARNING: cannot set TCP_NODELAY for " + from + ": " + std::strerror(errno));
     int served = 0;
     uint64_t bytes = 0;
     std::string line;
@@ -303,12 +312,23 @@ static void serverThread()
         sockaddr_in addr;
         socklen_t len = sizeof(addr);
         int fd = accept(server, (sockaddr*)&addr, &len);
-        if (fd < 0) 
+        if (fd < 0)
+        {
+            if (errno != EINTR)
+                say("ERROR: accept failed: " + std::string(std::strerror(errno)));
             continue;
+        }
         char ip[INET_ADDRSTRLEN] = "?";
         inet_ntop(AF_INET, &addr.sin_addr, ip, sizeof(ip));
-        std::thread(servePeer, fd, std::string(ip) + ":" + std::to_string(ntohs(addr.sin_port)))
-            .detach();
+        try
+        {
+            std::thread(servePeer, fd, std::string(ip) + ":" + std::to_string(ntohs(addr.sin_port))).detach();
+        }
+        catch (const std::system_error& e)
+        {
+            say("ERROR: cannot start thread for " + std::string(ip) + ": " + e.what());
+            close(fd);
+        }
     }
 }
  
@@ -483,6 +503,11 @@ static bool getTrackerFile(const std::string& nameIn, bool verbose = true)
     }
     std::error_code ec;
     fs::create_directories(g.cacheDir, ec);
+    if (ec)
+    {
+        say("ERROR: cannot create " + g.cacheDir + ": " + ec.message());
+        return false;
+    }
     std::ofstream out(g.cacheDir + "/" + name, std::ios::binary | std::ios::trunc);
     if (!out || !(out << content).flush()) 
     {
@@ -776,8 +801,19 @@ static void runDownload(std::shared_ptr<Download> dl)
         int n = (int)std::min<size_t>((size_t)g.threads, dl->nSeg);
         std::atomic<int> running(n);
         std::vector<std::thread> workers;
-        for (int i = 0; i < n; i++) 
-            workers.emplace_back(downloadWorker, dl, &running);
+        for (int i = 0; i < n; i++)
+        {
+            try
+            {
+                workers.emplace_back(downloadWorker, dl, &running);
+            }
+            catch (const std::system_error& e)
+            {
+                say("ERROR: cannot start download thread: " + std::string(e.what()));
+                running -= n - i;
+                break;
+            }
+        }
         auto nextRefresh = std::chrono::steady_clock::now() + std::chrono::seconds(g.updateInterval);
         while (running > 0)
         {
@@ -890,7 +926,17 @@ static bool startDownload(const std::string& name)
     else
         say("starting download of " + name + " (" + std::to_string(dl->size) + " bytes, " + std::to_string(dl->nSeg) + " segments, up to " + std::to_string(g.threads) + " threads)");
     saveState(*dl);
-    std::thread(runDownload, dl).detach();
+    try
+    {
+        std::thread(runDownload, dl).detach();
+    }
+    catch (const std::system_error& ex)
+    {
+        say("ERROR: cannot start download thread: " + std::string(ex.what()));
+        close(dl->fd);
+        forgetDownload(name);
+        return false;
+    }
     return true;
 }
 
@@ -1197,10 +1243,15 @@ int main()
     if (g.id.empty()) 
         g.id = "peer";
     fs::create_directories(g.sharedDir, ec);
-    fs::create_directories(g.cacheDir, ec);
-    if (!fs::is_directory(g.sharedDir)) 
+    if (ec || !fs::is_directory(g.sharedDir)) 
     {
-        std::cerr << "Peer: cannot use shared folder " << g.sharedDir << "\n";
+        std::cerr << "Peer: cannot use shared folder " << g.sharedDir << ": " << ec.message() << "\n";
+        return 1;
+    }
+    fs::create_directories(g.cacheDir, ec);
+    if (ec)
+    {
+        std::cerr << "Peer: cannot use cache folder " << g.cacheDir << ": " << ec.message() << "\n";
         return 1;
     }
     g.myIp = findOwnIp(g.trackerIp, g.trackerPort);
@@ -1214,21 +1265,28 @@ int main()
     say("tracker " + g.trackerIp + ":" + std::to_string(g.trackerPort) + ", my address " + g.myIp +
         ":" + std::to_string(g.listenPort) + ", update every " + std::to_string(g.updateInterval) + "s");
  
-    std::thread(serverThread).detach();
-    std::this_thread::sleep_for(std::chrono::milliseconds(200));
-    std::thread(updaterThread).detach();
+    try
+    {
+        std::thread(serverThread).detach();
+        std::this_thread::sleep_for(std::chrono::milliseconds(200));
+        std::thread(updaterThread).detach();
+        std::thread([]() {
+            if (g.autoShare) 
+                shareExistingFiles();
+            resumeIncomplete();
+            if (g.autoDownload) 
+                autoDownloadAll();
+        }).detach();
+    }
+    catch (const std::system_error& e)
+    {
+        std::cerr << "Peer: cannot start thread: " << e.what() << "\n";
+        return 1;
+    }
 
     // Start-up work runs in a thread so the command prompt is available at once:
     //  1. seed: announce the files we have   2. resume unfinished downloads
     //  3. downloader: LIST + GET everything (if auto_download=true)
-    std::thread([]() {
-        if (g.autoShare) 
-            shareExistingFiles();
-        resumeIncomplete();
-        if (g.autoDownload) 
-            autoDownloadAll();
-    }).detach();
-
     manualMode();
     return 0;
 }

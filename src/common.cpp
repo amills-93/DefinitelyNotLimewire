@@ -268,7 +268,10 @@ int connectTo(const std::string& ip, int port, int timeoutSeconds) {
  
     // Connect without blocking so we can enforce our own timeout
     int flags = fcntl(fd, F_GETFL, 0);
-    fcntl(fd, F_SETFL, flags | O_NONBLOCK);
+    if (flags < 0 || fcntl(fd, F_SETFL, flags | O_NONBLOCK) < 0) {
+        close(fd);
+        return -1;
+    }
     int result = connect(fd, reinterpret_cast<sockaddr*>(&addr), sizeof(addr));
     if (result < 0 && errno == EINPROGRESS) {
         fd_set writeSet;
@@ -280,15 +283,17 @@ int connectTo(const std::string& ip, int port, int timeoutSeconds) {
         if (select(fd + 1, nullptr, &writeSet, nullptr, &tv) == 1) {
             int err = 0;
             socklen_t len = sizeof(err);
-            getsockopt(fd, SOL_SOCKET, SO_ERROR, &err, &len);
-            result = (err == 0) ? 0 : -1;
+            result = (getsockopt(fd, SOL_SOCKET, SO_ERROR, &err, &len) == 0 && err == 0) ? 0 : -1;
         }
     }
     if (result < 0) {
         close(fd);
         return -1;
     }
-    fcntl(fd, F_SETFL, flags);  // back to blocking
+    if (fcntl(fd, F_SETFL, flags) < 0) {
+        close(fd);
+        return -1;
+    }
     setTimeouts(fd, 15);
     // Send small messages at once (no Nagle delay): chunk requests are tiny
     int one = 1;
@@ -302,7 +307,10 @@ int listenOn(int port) {
         return -1;
     }
     int yes = 1;
-    setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &yes, sizeof(yes));
+    if (setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &yes, sizeof(yes)) != 0) {
+        close(fd);
+        return -1;
+    }
     sockaddr_in addr;
     std::memset(&addr, 0, sizeof(addr));
     addr.sin_family = AF_INET;
