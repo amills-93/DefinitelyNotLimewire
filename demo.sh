@@ -21,7 +21,7 @@ SEGMENT_SIZE=${SEGMENT_SIZE:-65536}       # bytes per segment
 THREADS=${THREADS:-4}                     # download threads per file
 
 SMALL_FILE=${SMALL_FILE:-small_demo.bin}; SMALL_KB=${SMALL_KB:-200}
-LARGE_FILE=${LARGE_FILE:-large_demo.bin}; LARGE_MB=${LARGE_MB:-8}
+LARGE_FILE=${LARGE_FILE:-large_demo.bin}; LARGE_MB=${LARGE_MB:-10}
 # Pause after each 1024-byte chunk a peer serves. It imitates a slow link;
 # without it a file on localhost transfers in a fraction of a second.
 CHUNK_DELAY_MS=${CHUNK_DELAY_MS:-20}
