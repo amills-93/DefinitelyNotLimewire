@@ -1,14 +1,14 @@
 #!/usr/bin/env bash
-# run_demo.sh - starter script for the final demo
+# demo.sh - starter script for the final demo
 #
 #   t = 0      start the tracker, peer1 (shares a small file) and peer2 (shares a large file)
 #   t = 30 s   start peers 3-8: each does LIST, then GET for both files (download starts by itself)
 #   t = 90 s   start peers 9-13 (same flow); stop peer1 and peer2
 #   afterwards wait for every downloader to finish, check the files, stop everything
 #
-# Usage:  make && ./run_demo.sh
+# Usage:  make && ./demo.sh
 # Every value you might want to change is in the SETTINGS block below.
-# (For a quick test you can override times, e.g.  T_FIRST=5 T_SECOND=15 ./run_demo.sh)
+# (For a quick test you can override times, e.g.  T_FIRST=5 T_SECOND=15 ./demo.sh)
 
 cd "$(dirname "$0")" || exit 1
 
@@ -21,9 +21,9 @@ SEGMENT_SIZE=${SEGMENT_SIZE:-65536}       # bytes per segment
 THREADS=${THREADS:-4}                     # download threads per file
 
 SMALL_FILE=${SMALL_FILE:-small_demo.bin}; SMALL_KB=${SMALL_KB:-200}
-LARGE_FILE=${LARGE_FILE:-large_demo.bin}; LARGE_MB=${LARGE_MB:-10}
-# Pause after each 1024-byte chunk a peer serves. It imitates a slow link;
-# without it a file on localhost transfers in a fraction of a second.
+LARGE_FILE=${LARGE_FILE:-large_demo.bin}; LARGE_MB=${LARGE_MB:-16}
+# Pause after each 1024-byte chunk a peer serves. It imitates a slow link.
+# 16 MB / (1024 B chunks * 4 threads * 50 chunks/sec) ~= 82 s per peer.
 CHUNK_DELAY_MS=${CHUNK_DELAY_MS:-20}
 
 FIRST_BATCH=${FIRST_BATCH:-"3 4 5 6 7 8"}      # peers started at T_FIRST

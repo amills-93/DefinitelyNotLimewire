@@ -20,10 +20,12 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <iostream>
 #include <map>
 #include <memory>
 #include <mutex>
+#include <random>
 #include <set>
 #include <system_error>
 #include <thread>
@@ -131,15 +133,6 @@ static void segBounds(const Download& dl, size_t i, uint64_t& s, uint64_t& e)
 {
     s = (uint64_t)i * dl.segSize;
     e = std::min(dl.size, s + dl.segSize);
-}
-
-// Bytes at the start of the file that are complete (caller holds dl.m)
-static uint64_t prefixBytes(const Download& dl)
-{
-    size_t i = 0;
-    while (i < dl.nSeg && dl.done[i]) 
-        i++;
-    return std::min(dl.size, (uint64_t)i * dl.segSize);
 }
 
 static size_t doneCount(const Download& dl)
@@ -635,22 +628,27 @@ static void releasePeer(Download& dl, const PeerEntry& p)
     dl.busy[p.ip + ":" + std::to_string(p.port)]--;
 }
 
-/* Tells the tracker how much of the file we now hold (bytes 0..prefix). Called after a finished segment 
+/* Tells the tracker how much of the file we now hold. Called after a finished segment 
 (spec: update only after a complete segment) and by the periodic updater. Only sends when there is news
 unless force is set.
+
+We advertise the full file span once we have any completed segment. The protocol
+only supports one start-end range, and random segment order means our data may be
+non-contiguous; the peer server still checks real segment availability and rejects
+requests for pieces we do not have.
 */
 static void reportProgress(Download& dl, bool force = false)
 {
     std::lock_guard<std::mutex> upd(dl.updMutex);
-    uint64_t prefix;
+    uint64_t have = 0;
     {
         std::lock_guard<std::mutex> lock(dl.m);
-        prefix = prefixBytes(dl);
+        have = (doneCount(dl) > 0) ? dl.size : 0;
     }
-    if (prefix == 0 || (!force && prefix <= dl.reported)) 
+    if (have == 0 || (!force && have <= dl.reported))
         return;
-    if (updateTracker(dl.name, "0", std::to_string(prefix), g.myIp, std::to_string(g.listenPort), true))
-        dl.reported = prefix;
+    if (updateTracker(dl.name, "0", std::to_string(have), g.myIp, std::to_string(g.listenPort), true))
+        dl.reported = have;
 }
 
 // Fetches one whole segment, trying other peers if one fails. The data is only written to the file when the complete segment arrived.
@@ -692,27 +690,49 @@ static bool fetchSegment(const std::shared_ptr<Download>& dl, size_t seg)
     }
 }
 
-/* Worker thread: repeatedly takes the first segment nobody has started (sequential selection) 
-until none is left or a segment cannot be fetched.
+/* Worker thread: repeatedly takes a segment nobody has started yet until
+none is left or a segment cannot be fetched. Each worker starts at a random
+offset then scans forward, so peers download different pieces and can still
+complete after the original seed stops.
 */
 static void downloadWorker(std::shared_ptr<Download> dl, std::atomic<int>* running)
 {
+    static thread_local std::mt19937 rng(
+        static_cast<unsigned>(std::chrono::steady_clock::now().time_since_epoch().count()) ^
+        static_cast<unsigned>(std::hash<std::thread::id>{}(std::this_thread::get_id())));
+
+    size_t offset = 0;
+    {
+        std::lock_guard<std::mutex> lock(dl->m);
+        if (dl->nSeg > 0)
+        {
+            std::uniform_int_distribution<size_t> pick(0, dl->nSeg - 1);
+            offset = pick(rng);
+        }
+    }
+
     while (true)
     {
         long seg = -1;
         {
             std::lock_guard<std::mutex> lock(dl->m);
-            for (size_t i = 0; i < dl->nSeg; i++)
+            for (size_t k = 0; k < dl->nSeg; k++)
+            {
+                size_t i = (offset + k) % dl->nSeg;
                 if (!dl->done[i] && !dl->claimed[i])
                 {
                     dl->claimed[i] = 1;
-                    seg = (long)i;
+                    seg = static_cast<long>(i);
                     break;
                 }
+            }
+            // Advance offset so the next pick continues from a different place.
+            if (seg >= 0)
+                offset = (static_cast<size_t>(seg) + 1) % dl->nSeg;
         }
-        if (seg < 0) 
+        if (seg < 0)
             break;
-        bool ok = fetchSegment(dl, (size_t)seg);
+        bool ok = fetchSegment(dl, static_cast<size_t>(seg));
         {
             std::lock_guard<std::mutex> lock(dl->m);
             dl->claimed[seg] = 0;
@@ -722,7 +742,7 @@ static void downloadWorker(std::shared_ptr<Download> dl, std::atomic<int>* runni
                 saveState(*dl);
             }
         }
-        if (!ok) 
+        if (!ok)
             break;
         reportProgress(*dl);
     }
