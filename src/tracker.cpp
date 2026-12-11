@@ -21,10 +21,12 @@
 #include <csignal>
 #include <cstdlib>
 #include <cstring>
+#include <ctime>
 #include <fstream>
 #include <iostream>
 #include <iterator>
 #include <mutex>
+#include <map>
 #include <sstream>
 #include <string>
 #include <thread>
@@ -63,6 +65,23 @@ long long updateIntervalSeconds = defaultUpdateIntervalSeconds;
 // hold this around their load -> modify -> save
 // sequence, because TrackerFile itself is not thread-safe.
 std::mutex trackerFilesMutex;
+
+//Announces new peer connection
+std::map<std::string, long long> peerLastSeen;
+
+//Announces new connections
+void noteNewPeer(const std::string& ip, int port, const std::string& filename) {
+    std::string id = ip + ":" + std::to_string(port);
+    long long now = static_cast<long long>(std::time(nullptr));
+    auto seen = peerLastSeen.find(id);
+    bool isNew = seen == peerLastSeen.end() ||
+                 now - seen->second > updateIntervalSeconds * deadPeerIntervals;
+    peerLastSeen[id] = now;
+    if (isNew) {
+        std::cout << "Tracker: new peer " << id << " (" << filename << ")" << std::endl;
+    }
+}
+
  
 // sconfig: line 1 = port number, line 2 = shared folder (torrents).
 // Returns false (with a clear error printed) if the file is missing,
@@ -393,6 +412,7 @@ std::string handleCreateTracker(const std::vector<std::string>& args) {
     if (!tracker.save(trackPath)) {
         return "<createtracker fail>\n";
     }
+    noteNewPeer(seedIp, seedPort, filename);
  
     return "<createtracker succ>\n";
 }
@@ -487,6 +507,7 @@ std::string handleUpdateTracker(const std::vector<std::string>& args) {
     if (!tracker.save(trackPath)) {
         return "<updatetracker " + filename + " fail>\n";
     }
+    noteNewPeer(peerIp, peerPort, filename);
  
     return "<updatetracker " + filename + " succ>\n";
 }
