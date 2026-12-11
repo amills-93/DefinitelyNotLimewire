@@ -1,6 +1,6 @@
 ﻿# DefinitelyNotLimewire / CS 4390 (Computer Networks) Final Project
 
-It's definitely not limewrite. Just a peer-to-peer file sharing system with a centralized tracker.
+It's definitely not limewrie. Just a peer-to-peer file sharing system with a centralized tracker.
 
 Peers register shared files with a tracker, retrieve tracker information, and download file data directly from other peers in chunks.
 
